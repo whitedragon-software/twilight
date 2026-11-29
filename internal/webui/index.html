@@ -7,21 +7,31 @@
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#fff;color:#111;font:15px/1.5 "Inter",-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center}
-.app{width:360px;text-align:center;padding:24px}
+.app{width:420px;text-align:center;padding:24px}
 .wordmark{font-size:12px;letter-spacing:.25em;color:#b5b5b5;text-transform:uppercase;margin-bottom:36px}
 .dot{width:88px;height:88px;border-radius:50%;margin:0 auto 20px;background:#e4e4e4;transition:background .35s ease}
 .dot.on{background:#18a957}
 .dot.mid{background:#e8a300}
+.dot.err{background:#d23b3b}
 h1{font-size:18px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
 .state{color:#8a8a8a;font-size:14px;min-height:22px}
+.state.err{color:#b3392f}
 .exit{color:#8a8a8a;font-size:13px;margin:12px 0 26px;min-height:18px}
 button{font-family:inherit;font-size:15px;font-weight:600;border-radius:999px;padding:13px 52px;cursor:pointer;border:1px solid #111;background:#111;color:#fff;transition:opacity .15s}
 button:hover{opacity:.85}
 button.ghost{background:#fff;color:#111;border-color:#d9d9d9}
+button.small{padding:13px 22px;font-size:14px}
 button:disabled{opacity:.4;cursor:default}
-.row{display:flex;gap:10px;justify-content:center;align-items:center;min-height:49px}
+.row{display:flex;gap:10px;justify-content:center;align-items:center;min-height:49px;flex-wrap:wrap}
 .meta{margin-top:30px;font-size:12px;color:#9a9a9a;line-height:1.8}
 .meta b{color:#6f6f6f;font-weight:600}
+#logpanel{display:none;margin-top:18px;text-align:left;background:#101418;color:#d6e2ee;border-radius:12px;overflow:hidden}
+#logpanel .bar{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#1a2028;font-size:12px;color:#9fb3c8}
+#logpanel .bar a{color:#7db4e0;text-decoration:none}
+#logpre{margin:0;padding:10px 12px;height:260px;overflow-y:auto;font:11px/1.5 ui-monospace,Consolas,"Cascadia Mono",Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+#logpre .warn{color:#e8c34a}
+#logpre .error{color:#f08a7a}
+#logpre .debug{color:#7f93a8}
 </style>
 </head>
 <body>
@@ -33,7 +43,17 @@ button:disabled{opacity:.4;cursor:default}
   <div class="exit" id="exit"></div>
   <div class="row">
     <button id="main" disabled>…</button>
-    <button id="new" class="ghost" style="display:none">New identity</button>
+    <button id="rec" class="ghost small" style="display:none">Reconnect</button>
+    <button id="new" class="ghost small" style="display:none">New identity</button>
+    <button id="bypass" class="ghost small">CN bypass</button>
+    <button id="logs" class="ghost small">Logs</button>
+  </div>
+  <div id="logpanel">
+    <div class="bar">
+      <span>live log — every connection, error and handshake</span>
+      <a href="/api/logs/file" download="twilight.log">download full log</a>
+    </div>
+    <pre id="logpre" class="debug"></pre>
   </div>
   <div class="meta" id="meta"></div>
 </div>
@@ -47,41 +67,134 @@ async function api(path, body){
   if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
 }
+function phaseOf(st){
+  if (st.phase) return st.phase;
+  // Backwards-compatible fallback if the backend predates phases.
+  if (st.active) return st.handshake ? 'connected' : 'probing';
+  return 'idle';
+}
+function fmtBytes(n){
+  if (!n || n <= 0) return '0 B';
+  const u = ['B','KB','MB','GB','TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i];
+}
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+let logSeq = 0, logOpen = false;
+function logLineClass(t){
+  if (t.includes(' ERROR ')) return 'error';
+  if (t.includes(' WARN ')) return 'warn';
+  if (t.includes(' DEBUG ')) return 'debug';
+  return '';
+}
+async function pullLogs(full){
+  try {
+    const url = full ? '/api/logs?all=1' : '/api/logs?after=' + logSeq;
+    const j = await api(url);
+    if (j.seq) logSeq = j.seq;
+    const lines = j.lines || [];
+    if (!lines.length && !full) return;
+    const pre = $('logpre');
+    const nearBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
+    if (full) pre.innerHTML = '';
+    let html = '';
+    for (const t of lines) {
+      const cls = logLineClass(t);
+      html += cls ? '<span class="' + cls + '">' + esc(t) + '</span>\n' : esc(t) + '\n';
+    }
+    if (html) pre.insertAdjacentHTML('beforeend', html);
+    // cap the DOM: keep at most the last 1200 rendered lines
+    while (pre.childNodes.length > 1 && pre.innerHTML.length > 300000) {
+      pre.removeChild(pre.firstChild);
+    }
+    if (nearBottom) pre.scrollTop = pre.scrollHeight;
+  } catch (e) { /* panel errors stay silent; status line still reports */ }
+}
+$('logs').onclick = () => {
+  logOpen = !logOpen;
+  $('logpanel').style.display = logOpen ? 'block' : 'none';
+  if (logOpen) { pullLogs(true); preScroll(); }
+};
+function preScroll(){ const p = $('logpre'); p.scrollTop = p.scrollHeight; }
+setInterval(() => { if (logOpen) pullLogs(false); }, 1500);
+
 async function refresh(){
   let st;
   try { st = await api('/api/status'); }
   catch (e) { $('state').textContent = 'Backend unreachable: ' + e.message; return; }
-  const connected = st.active && st.handshake;
-  $('dot').className = 'dot' + (connected ? ' on' : (st.active ? ' mid' : ''));
-  $('state').textContent = st.error ? ('Error: ' + st.error) :
-    (connected ? 'Connected — traffic exits via Cloudflare WARP' :
-     (st.active ? 'Connecting — establishing handshake…' :
-      (st.registered ? 'Not connected' : 'Not registered yet')));
-  $('exit').textContent = connected && st.exit ?
+  const ph = phaseOf(st);
+  const dot = $('dot'), stateEl = $('state'), exit = $('exit');
+  dot.className = 'dot' + (ph === 'connected' ? ' on' : (ph === 'failed' ? ' err' :
+    (ph === 'probing' || ph === 'reconnecting') ? ' mid' : ''));
+  let text = '', isErr = false;
+  switch (ph) {
+    case 'connected':
+      text = 'Connected — traffic exits via Cloudflare WARP'; break;
+    case 'probing':
+      text = st.endpoint ? 'Connecting — trying ' + st.endpoint + '…'
+                         : 'Connecting — looking for a working endpoint…'; break;
+    case 'reconnecting':
+      text = 'Connection dropped — reconnecting…'; break;
+    case 'failed':
+      text = st.error || 'Handshake failed on all endpoints — retrying automatically…';
+      isErr = true; break;
+    default:
+      text = st.registered ? 'Not connected' : 'Not registered yet';
+  }
+  stateEl.textContent = text;
+  stateEl.className = 'state' + (isErr ? ' err' : '');
+  exit.textContent = st.exit && ph !== 'idle' ?
     ('Exit ' + st.exit.ip + '  ·  ' + st.exit.colo + '  ·  warp=' + st.exit.warp) : '';
-  const main = $('main'), neu = $('new');
+  const main = $('main'), rec = $('rec'), neu = $('new');
   main.disabled = false;
   if (!st.registered) {
     main.textContent = 'Register device'; main.className = ''; main.dataset.act = 'register';
-    neu.style.display = 'none';
-  } else if (st.active) {
-    main.textContent = 'Disconnect'; main.className = 'ghost'; main.dataset.act = 'disconnect';
-    neu.style.display = 'none';
-  } else {
+    rec.style.display = 'none'; neu.style.display = 'none';
+  } else if (ph === 'idle') {
     main.textContent = 'Connect'; main.className = ''; main.dataset.act = 'connect';
-    neu.style.display = '';
+    rec.style.display = 'none'; neu.style.display = '';
+  } else {
+    main.textContent = 'Disconnect'; main.className = 'ghost'; main.dataset.act = 'disconnect';
+    rec.style.display = ''; neu.style.display = 'none';
+    rec.disabled = (ph === 'probing');
   }
   const sp = st.sysproxy && st.sysproxy.enabled ?
     'System proxy: <b>on (' + st.sysproxy.addr + ')</b>' :
     'System proxy: off' + (st.sysproxy && st.sysproxy.note ? ' — ' + st.sysproxy.note : '');
+  let stats = '';
+  if (ph === 'connected' && st.endpoint) {
+    stats = '<br>via <b>' + st.endpoint + '</b> · handshake ' +
+      (st.hs_age_s > 0 ? Math.round(st.hs_age_s) + 's ago' : 'pending') +
+      ' · ↓' + fmtBytes(st.rx_bytes) + ' ↑' + fmtBytes(st.tx_bytes);
+  }
+  const httpAddr = (st.http_proxy || '127.0.0.1:8080');
+  const socksAddr = (st.socks5 || '127.0.0.1:1080');
+  const bp = $('bypass');
+  if (st.bypass) {
+    bp.dataset.on = st.bypass.enabled ? 'true' : 'false';
+    bp.textContent = 'CN bypass: ' + (st.bypass.enabled ? 'on' : 'off') + (st.bypass.hits ? ' (' + st.bypass.hits + ')' : '');
+  }
+  const dl = dnsLine(st.dns);
   $('meta').innerHTML = sp +
-    '<br>HTTP proxy 127.0.0.1:8080 · SOCKS5 127.0.0.1:1080' +
+    '<br>HTTP proxy ' + httpAddr + ' · SOCKS5 ' + socksAddr +
+    stats +
+    (dl ? '<br>' + dl : '') +
     (st.expires ? '<br>Identity expires ≈ ' + st.expires : '');
 }
 $('main').onclick = async () => {
   const main = $('main'), act = main.dataset.act;
   main.disabled = true;
   try { await api('/api/' + act, {}); }
+  catch (e) { $('state').textContent = e.message; }
+  setTimeout(refresh, 300);
+};
+$('rec').onclick = async () => {
+  const rec = $('rec');
+  rec.disabled = true;
+  $('state').textContent = 'Reconnecting — sweeping endpoints…';
+  try { await api('/api/reconnect', {}); }
   catch (e) { $('state').textContent = e.message; }
   setTimeout(refresh, 300);
 };
@@ -93,6 +206,33 @@ $('new').onclick = async () => {
   neu.disabled = false;
   refresh();
 };
+
+$('bypass').onclick = async () => {
+  const b = $('bypass');
+  const next = b.dataset.on !== 'true';
+  b.disabled = true;
+  try {
+    await api('/api/settings', {bypass_cn: next});
+    $('state').textContent = next ? 'Domestic bypass on — known CN sites connect directly.'
+                                  : 'Domestic bypass off — everything goes through the tunnel.';
+  } catch (e) { $('state').textContent = e.message; }
+  b.disabled = false;
+  refresh();
+};
+
+function dnsLine(d){
+  if (!d || (!d.ok && !d.fail)) return '';
+  const rate = d.ok + d.fail > 0 ? Math.round(100 * d.ok / (d.ok + d.fail)) : 0;
+  const parts = ['DNS ' + d.ok + ' ok · ' + d.fail + ' fail (' + rate + '%)'];
+  const via = [];
+  if (d.via_doh) via.push('DoH ' + d.via_doh);
+  if (d.via_udp) via.push('udp ' + d.via_udp);
+  if (d.via_tcp) via.push('tcp ' + d.via_tcp);
+  if (d.via_cache) via.push('cache ' + d.via_cache);
+  if (via.length) parts.push('via ' + via.join(', '));
+  return parts.join(' · ');
+}
+
 refresh();
 setInterval(refresh, 2000);
 </script>

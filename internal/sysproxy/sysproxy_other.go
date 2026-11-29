@@ -2,18 +2,19 @@
 
 // Package sysproxy: on non-Windows builds the system-proxy toggle is a
 // no-op; the local proxies remain usable when configured manually.
+// Enable takes the proxy address for signature parity with Windows.
 package sysproxy
 
 import "errors"
 
-// ProxyAddr mirrors the Windows value so callers can display it.
-const ProxyAddr = "127.0.0.1:8080"
+// ProxyPorts mirrors the Windows fallback list so callers can display it.
+var ProxyPorts = []string{"8080", "8081", "8082", "8083"}
 
 // ErrUnsupported explains why Enable fails on this OS.
-var ErrUnsupported = errors.New("Windows-only; use 127.0.0.1:8080 manually")
+var ErrUnsupported = errors.New("Windows-only; configure the proxy manually in your browser or app")
 
 // Enable always fails on non-Windows.
-func Enable() (restore func(), err error) { return nil, ErrUnsupported }
+func Enable(addr string) (restore func(), err error) { return nil, ErrUnsupported }
 
 // Disable is a no-op on non-Windows.
 func Disable() error { return nil }
